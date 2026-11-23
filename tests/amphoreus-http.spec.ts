@@ -13,6 +13,7 @@ import { AmphoreusHttp } from '../src/amphoreus/http.ts'
 import { ModelSettings } from '../src/amphoreus/models.ts'
 import type { ActivityReader } from '../src/amphoreus/activity.ts'
 import { totp } from '../src/amphoreus/console-auth.ts'
+import { PromptSettings, promptText } from '../src/amphoreus/prompts.ts'
 import { MemoryStore, MemorySettings } from '../src/amphoreus/memory.ts'
 import { registerHarnessPanel } from '../src/amphoreus/harness.ts'
 import type { MediaInput } from '../src/amphoreus/media.ts'
@@ -39,7 +40,8 @@ async function setup(readActivity?: ActivityReader, secureOrMedia: boolean | Pic
   runtime.controls.qqAccount='123';runtime.controls.qqEnabled=id=>control.settings(id).receiveEnabled;runtime.controls.qqOverride=id=>control.override(id);runtime.controls.setQQ=(id,enabled)=>control.setReceiving(id,enabled)
   const people=new PeopleService(join(dir,'people.sqlite'),'role',[],['admin'])
   const organizer=new TopicOrganizer(memory,store,async()=>{throw Error('No real model in tests')})
-  const api = new AmphoreusHttp(runtime, config, {control,blocklist:new UserBlocklist(store,'role','123'),status:()=>({state:'disconnected'})} as never, readActivity, memory, undefined, media, footer,people,undefined,organizer,new Telemetry(memory,store)); await api.listen()
+  const prompts = new PromptSettings(store, () => runtime.role)
+  const api = new AmphoreusHttp(runtime, config, {control,blocklist:new UserBlocklist(store,'role','123'),status:()=>({state:'disconnected'})} as never, readActivity, memory, undefined, media, footer,people,undefined,organizer,new Telemetry(memory,store),undefined,prompts); await api.listen()
   const port = (api.server.address() as import('node:net').AddressInfo).port
   config.allowedHosts.push(`127.0.0.1:${port}`)
   const url = `http://127.0.0.1:${port}`
@@ -64,6 +66,25 @@ it('serves MiSans subsets before login on standalone and root routes while keepi
   expect(response.headers.get('content-security-policy')).toContain("style-src 'self'")
   expect(css).toContain('font-family: MiSans VF');expect(css).toContain('font-weight: 1 999');expect(css).toContain('unicode-range:');expect(css).not.toContain('format("truetype")')
  }
+})
+
+it('keeps prompt edits private, persists revisions and loads the same templates used by runtime injection',async()=>{
+ const {request,store,runtime}=await setup()
+ const path='/console/api/prompts'
+ const {res,data}=await request(path,admin)
+ expect(res.status).toBe(200)
+ expect(data.items.find((p:{key:string})=>p.key==='persona').text).toBe('private persona')
+ expect(data.items.find((p:{key:string})=>p.key==='main').text).toMatch(/speak[\s\S]+read_media[\s\S]+read_forward/)
+ expect((await request(path,alice)).res.status).toBe(403)
+ expect((await request(path,admin,{key:'persona',text:'new',revision:0},{'x-amphoreus-request':''})).res.status).toBe(403)
+ expect((await request(path,admin,{key:'main_review',text:'{{password}}',revision:0})).res.status).toBe(400)
+ const patch={key:'main_review',text:'审阅 {{today}}',revision:0}
+ expect((await request(path,admin,patch)).res.status).toBe(200)
+ const settings=new PromptSettings(store,()=>runtime.role)
+ expect(promptText('main_review',{today:'2026-11-23'},settings)).toBe('审阅 2026-11-23')
+ expect((await request(path,admin,patch)).res.status).toBe(409)
+ expect((await request(path,admin,{...patch,text:null,revision:1})).data).toMatchObject({overridden:false,revision:2})
+ expect(promptText('main_review',{today:'2026-11-23'},settings)).toContain('北京时间')
 })
 
 it('protects model routing with owner authentication, CSRF and validated task scopes',async()=>{

@@ -5,6 +5,7 @@ import type {Agent} from '@deepseek-ai/dsh-agent'
 import {BasicCompactionEngine} from '@deepseek-ai/dsh-compaction-basic'
 import RoleCompaction from '../src/amphoreus/role-compaction.ts'
 import {ROLE_COMPACT_INSTRUCTION} from '../src/amphoreus/role-context.ts'
+import { sessionPrompts, type PromptSettings } from '../src/amphoreus/prompts.ts'
 
 const roots:Context[]=[]
 afterEach(async()=>{await Promise.all(roots.splice(0).map(root=>root.fiber.dispose()))})
@@ -56,6 +57,9 @@ it('changes only the compaction instruction, preserves prefix/tools and rejects 
  const result=await summarize.summarize.call(host,{messages,tools},agent)
  expect(seen.messages.slice(0,-1)).toEqual(messages);expect(seen.messages.at(-1).content[0].text).toBe(ROLE_COMPACT_INSTRUCTION)
  expect(seen.tools).toEqual(tools);expect(seen.purpose).toBe('compaction');expect(result.llmStreamCall).toBe(true)
+ sessionPrompts.set(agent.session,{value:()=> '自定义压缩规则'} as unknown as PromptSettings)
+ await summarize.summarize.call(host,{messages,tools},agent)
+ expect(seen.messages.at(-1).content[0].text).toBe('自定义压缩规则')
  host.ctx.llm.stream=async function*(options:unknown){seen=options;yield{type:'finish',reason:{kind:'max-tokens'}} as never}
  await expect(summarize.summarize.call(host,{messages,tools},agent)).rejects.toThrow('truncated')
 })

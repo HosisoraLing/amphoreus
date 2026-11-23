@@ -1,3 +1,4 @@
+import { promptText, type PromptSettings } from './prompts.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
@@ -23,7 +24,7 @@ export class ModelSettings {
   private requested=false
   private readonly lifetime=new AbortController()
   onProbe?:(selection:ModelSelection,usage:TokenUsage|undefined,duration:number,ok:boolean,scope:ModelScope)=>void
-  constructor(readonly ctx: Context, readonly store: AmphoreusStore, readonly roleId: string, readonly defaults: Defaults) {}
+  constructor(readonly ctx: Context, readonly store: AmphoreusStore, readonly roleId: string, readonly defaults: Defaults, private readonly prompts?:PromptSettings) {}
   private key(scope: ModelScope, taskId?: string) { return JSON.stringify([this.roleId, scope, taskId ?? null]) }
   configured(scope: ModelScope, taskId?: string): Route | null {
     const saved = this.store.record<{ selection: Route | null }>('model-route', this.key(scope, taskId))
@@ -119,7 +120,7 @@ export class ModelSettings {
         ??(['continuation','topic'].includes(input.scope)?this.configured('main'):null)
         ??(this.ctx.get('agentDefaultModel') as {currentSelection():ModelSelection}).currentSelection())
       const signal=job?AbortSignal.any([AbortSignal.timeout(30000),this.lifetime.signal]):AbortSignal.timeout(30000)
-      for await(const chunk of this.ctx.llm.stream({...selected,maxTokens:64,signal,messages:[{role:'user',content:[{type:'text',text:'Reply OK.'}]}]}))assembler.push(chunk)
+      for await(const chunk of this.ctx.llm.stream({...selected,maxTokens:64,signal,messages:[{role:'user',content:[{type:'text',text:promptText('model_probe',{},this.prompts)}]}]}))assembler.push(chunk)
       signal.throwIfAborted()
       if(!['stop','max-tokens'].includes(assembler.finish.kind)||!assembler.blocks().some(block=>(block.type==='text'||block.type==='reasoning')&&block.text.trim()))throw Error('Model probe failed')
       ok=true

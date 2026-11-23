@@ -26,7 +26,7 @@ function icon(name, cls = '') {
   return svg
 }
 function decorateChrome() {
-  const navigation = { dashboard:['grid','总览'], messages:['chat','聊天'], tasks:['layers','后台任务'], memory:['memory','记忆与自我'], people:['people','人际关系'], participation:['people','群聊参与'], runs:['clock','运行记录'], memes:['spark','表情图库'], models:['spark','模型设置'], statistics:['grid','用量统计'], logs:['code','日志'], about:['spark','关于'] }
+  const navigation = { dashboard:['grid','总览'], messages:['chat','聊天'], tasks:['layers','后台任务'], memory:['memory','记忆与自我'], people:['people','人际关系'], participation:['people','群聊参与'], runs:['clock','运行记录'], memes:['spark','表情图库'], models:['spark','模型设置'], prompts:['code','提示词'], statistics:['grid','用量统计'], logs:['code','日志'], about:['spark','关于'] }
   for (const button of document.querySelectorAll('[data-view]')) { const [name, label] = navigation[button.dataset.view]; button.replaceChildren(icon(name), node('span', label)); button.title = label; button.setAttribute('aria-label', label) }
   $('chat-nav-toggle').replaceChildren(icon('panel'))
   $('page-nav-toggle').replaceChildren(icon('panel'))
@@ -815,6 +815,51 @@ async function refreshParticipation(){
   }
 }
 function pageLabel(kind, count) { $(kind === 'messages' ? 'message-page' : kind === 'reports' ? 'report-page' : 'run-page').textContent = `第 ${offsets[kind] / 50 + 1} 页`; $(`prev-${kind}`).disabled = offsets[kind] === 0; $(`next-${kind}`).disabled = count < 50 }
+async function refreshPrompts() {
+  const root = $('prompt-settings')
+  if (root.dataset.loaded) return
+  const { items } = await api('prompts')
+  if (view !== 'prompts') return
+  root.replaceChildren()
+  for (let item of items) {
+    const panel = node('details', undefined, 'panel')
+    const summary = node('summary', item.title)
+    const scope = node('p', item.scope, 'muted')
+    const form = node('form', undefined, 'prompt-form')
+    const field = node('textarea')
+    field.rows = 8
+    field.maxLength = item.max_length
+    field.required = true
+    field.value = item.text
+    field.setAttribute('aria-label', item.title)
+    const save = node('button', '保存')
+    const reset = node('button', '恢复默认', 'quiet')
+    reset.type = 'button'
+    reset.disabled = !item.overridden
+    const actions = node('div', undefined, 'row')
+    const message = node('span')
+    message.setAttribute('role', 'status')
+    actions.append(save, reset, message)
+    if (item.variables.length) form.append(node('p', '请保留变量 ' + item.variables.map(name => '{{' + name + '}}').join('、'), 'muted'))
+    form.append(field, actions)
+    const update = async text => {
+      save.disabled = reset.disabled = field.disabled = true
+      try {
+        item = await api('prompts', { key: item.key, text, revision: item.revision })
+        field.value = item.text
+        message.textContent = text === null ? '已恢复默认' : '已保存'
+      } catch (error) { message.textContent = error.message }
+      finally { save.disabled = field.disabled = false; reset.disabled = !item.overridden }
+    }
+    form.onsubmit = event => { event.preventDefault(); void update(field.value) }
+    reset.onclick = () => update(null)
+    panel.append(summary, scope, form)
+    panel.open = item.key === 'persona'
+    root.append(panel)
+  }
+  root.dataset.loaded = '1'
+}
+
 async function refresh() {
   if (!principal) return
   if (loading) { queued = true; return }
@@ -843,6 +888,8 @@ async function refresh() {
         }
         card.append(rawDetails(error)); $('errors').append(card)
       }
+    } else if (view === 'prompts') {
+      await refreshPrompts()
     } else if (view === 'models') {
       await refreshModels()
     } else if (view === 'about') {
@@ -896,7 +943,7 @@ function setChatNavigation(open) {
   }
   $('nav-backdrop').hidden = !open
 }
-function selectView(next) { if(next==='models'&&view!=='models')delete $('model-settings').dataset.modelKey; setChatNavigation(false); view = next; document.body.classList.toggle('chat-mode', ['messages','task-detail'].includes(next)); document.body.classList.toggle('task-mode',next==='task-detail'); document.querySelectorAll('.view').forEach(n => { n.hidden = n.id !== view }); document.querySelectorAll('[data-view]').forEach(n => n.classList.toggle('selected', n.dataset.view === view || view === 'task-detail' && n.dataset.view === taskReturnView)); $('page-title').textContent = { dashboard: '总览', participation:'群聊参与', people:'人际关系', messages: '消息中心', tasks: '后台任务', memory: '记忆与自我', 'task-detail': 'Subagent 详情', runs: '运行记录', models:'模型设置', statistics:'用量统计', logs:'日志', memes:'表情图库', about:'关于' }[view]; $('breadcrumb').textContent = view.toUpperCase(); refresh() }
+function selectView(next) { if(next==='prompts'&&view!=='prompts')delete $('prompt-settings').dataset.loaded; if(next==='models'&&view!=='models')delete $('model-settings').dataset.modelKey; setChatNavigation(false); view = next; document.body.classList.toggle('chat-mode', ['messages','task-detail'].includes(next)); document.body.classList.toggle('task-mode',next==='task-detail'); document.querySelectorAll('.view').forEach(n => { n.hidden = n.id !== view }); document.querySelectorAll('[data-view]').forEach(n => n.classList.toggle('selected', n.dataset.view === view || view === 'task-detail' && n.dataset.view === taskReturnView)); $('page-title').textContent = { dashboard: '总览', participation:'群聊参与', people:'人际关系', messages: '消息中心', tasks: '后台任务', memory: '记忆与自我', 'task-detail': 'Subagent 详情', runs: '运行记录', models:'模型设置', prompts:'提示词', statistics:'用量统计', logs:'日志', memes:'表情图库', about:'关于' }[view]; $('breadcrumb').textContent = view.toUpperCase(); refresh() }
 function enter(me) {
   principal = me; $('login').hidden = true; $('app').hidden = false; $('identity').textContent = `${me.user} · ${me.role === 'admin' ? '管理者' : '聊天用户'}`
   document.querySelectorAll('[data-admin]').forEach(n => { n.hidden = me.role !== 'admin' }); selectView('messages')

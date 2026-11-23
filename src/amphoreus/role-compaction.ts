@@ -2,7 +2,7 @@
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { BlockAssembler, type ContentBlock, type Message } from '@deepseek-ai/dsh-llm'
-import { ROLE_COMPACT_INSTRUCTION } from './role-context.ts'
+import { promptText, sessionPrompts } from './prompts.ts'
 /** Only the required summary hook is replaced, not the native transaction implementation. */
 export default class RoleCompaction extends BasicCompactionEngine {
   protected override async summarize(input: {messages:readonly Message[];tools?:readonly import('@deepseek-ai/dsh-llm').ToolSchema[]}, agent:Agent, signal?:AbortSignal) {
@@ -11,7 +11,8 @@ export default class RoleCompaction extends BasicCompactionEngine {
     const model=this.config.summarizationModel||route?.model||agent.options.model
     if(!provider||!model)throw new Error('Role compaction requires a model route')
     const assembler=new BlockAssembler()
-    const messages=[...input.messages,{role:'user' as const,content:[{type:'text' as const,text:ROLE_COMPACT_INSTRUCTION}]}]
+    const instruction=promptText('compaction',{},sessionPrompts.get(agent.session))
+    const messages=[...input.messages,{role:'user' as const,content:[{type:'text' as const,text:instruction}]}]
     for await(const chunk of this.ctx.llm.stream({provider,model,messages,toolHistory:agent.session.toolHistory(),...(input.tools?{tools:[...input.tools]}:{}),
       maxTokens:this.config.maxTokens,sessionId:agent.session.id,purpose:'compaction',...(signal?{signal}:{})}))assembler.push(chunk)
     if(assembler.finish.kind==='error'||assembler.finish.kind==='aborted')throw new Error(assembler.finish.failure.message)

@@ -1,3 +1,4 @@
+import { promptText, type PromptSettings } from './prompts.ts'
 /** Isolated dsh-meme backend: scoped tools and authenticated routes, with speak as its sole output. */
 import {z} from 'zod'
 import type { Context } from '@deepseek-ai/cordis'
@@ -104,11 +105,12 @@ export class MemeService {
       const {meme_id: _id,...rest}=block;result.push({...rest,type:'image',path})
     }return result
   }
-  guidance(eventId:string){
+  guidance(eventId:string,prompts?:PromptSettings){
     const settings=this.settings();if(settings.promptEnabled===false)return''
     let permitted=this.chances.get(eventId)
     if(permitted===undefined){permitted=settings.sendMode==='image'||!settings.sendChanceEnabled||randomInt(100)<(settings.sendChance??30);if(this.chances.size>200)this.chances.clear();this.chances.set(eventId,permitted)}
-    return '\n表情：send_meme仅选图，将候选content交speak发送；不贴标记或路径，不强制回复。'+(settings.sendMode==='text'?'本轮只用文字。':!permitted?'本轮不主动发表情，用户明确要图除外。':settings.sendMode==='image'?'气氛合适优先选表情。':'气氛合适可选表情。')
+    const policy = settings.sendMode==='text'?'meme_text':!permitted?'meme_skip':settings.sendMode==='image'?'meme_prefer':'meme_allow'
+    return promptText('meme',{policy:promptText(policy,{},prompts)},prompts)
   }
   async learn(args:Record<string,unknown>,origin:GatewayEvent){
     const refs:{attachmentId:string}[]=[]

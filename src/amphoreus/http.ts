@@ -22,6 +22,7 @@ import { TopicThreads,TopicRecall } from './topic-threads.ts'
 import { OrganizerControl,type TopicOrganizer } from './topic-organizer.ts'
 import { Recollection } from './recollection.ts'
 import { ControlInput } from './control.ts'
+import { PromptWrite, type PromptSettings } from './prompts.ts'
 import { aboutInfo } from './about.ts'
 import { ModelInput, type ModelSettings } from './models.ts'
 import type { MemeService } from './memes.ts'
@@ -35,9 +36,9 @@ import fontCss from './misans.css?raw'
 type Principal = Pick<Configuration['api']['tokens'][number], 'user' | 'role'>
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 const json = (res: ServerResponse, status: number, value: unknown) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)) }
-async function body(req: IncomingMessage): Promise<unknown> {
+async function body(req: IncomingMessage, maxBytes = 256 * 1024): Promise<unknown> {
   const chunks: Buffer[] = []; let size = 0
-  for await (const chunk of req) { const data = Buffer.from(chunk); size += data.length; if (size > 256 * 1024) throw new HttpError(413, 'Request too large'); chunks.push(data) }
+  for await (const chunk of req) { const data = Buffer.from(chunk); size += data.length; if (size > maxBytes) throw new HttpError(413, 'Request too large'); chunks.push(data) }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) }
   catch { throw new HttpError(400, 'JSON required') }
 }
@@ -53,7 +54,7 @@ export class AmphoreusHttp {
   private readonly loginAttempts = new Map<string, { count: number; until: number }>()
   private readonly heartbeat: ReturnType<typeof setInterval>
   private readonly previousChange: () => void
-  constructor(readonly runtime: AmphoreusRuntime, readonly config: Omit<Configuration['api'], 'secureCookies'> & { secureCookies?: boolean }, private readonly qq?: QQAdapter, private readonly readActivity?: ActivityReader, readonly memory?: MemoryStore, private readonly dreaming?: Dreaming, private readonly media?: Pick<MediaInput,'outputFile'> & Partial<Pick<MediaInput,'displayQuotes'>>, private readonly readFooter?: FooterReader,readonly people?:PeopleService,readonly models?:ModelSettings,readonly topicOrganizer?:TopicOrganizer,readonly telemetry?:Telemetry,readonly memes?:MemeService) {
+  constructor(readonly runtime: AmphoreusRuntime, readonly config: Omit<Configuration['api'], 'secureCookies'> & { secureCookies?: boolean }, private readonly qq?: QQAdapter, private readonly readActivity?: ActivityReader, readonly memory?: MemoryStore, private readonly dreaming?: Dreaming, private readonly media?: Pick<MediaInput,'outputFile'> & Partial<Pick<MediaInput,'displayQuotes'>>, private readonly readFooter?: FooterReader,readonly people?:PeopleService,readonly models?:ModelSettings,readonly topicOrganizer?:TopicOrganizer,readonly telemetry?:Telemetry,readonly memes?:MemeService,readonly prompts?:PromptSettings) {
     this.auth = new ConsoleAuth(runtime.store, config.tokens, runtime.role.agent_id)
     this.server = createServer((req, res) => { void this.handle(req, res) })
     this.server.requestTimeout = 30000; this.server.headersTimeout = 10000
@@ -159,6 +160,17 @@ export class AmphoreusHttp {
       const { limit, offset } = Page.parse(Object.fromEntries(url.searchParams))
       const { store } = this.runtime
       if(url.pathname==='/api/about'&&method==='GET'){json(res,200,aboutInfo());return}
+      if(url.pathname==='/api/prompts'){
+        this.admin(principal)
+        if(!this.prompts)throw new HttpError(503,'提示词编辑暂不可用')
+        if(method==='GET'){json(res,200,{items:this.prompts.list()});return}
+        if(method==='POST'){
+          const result=this.prompts.update(PromptWrite.parse(await body(req, 640 * 1024)))
+          if(result.stale)throw new HttpError(409,'提示词已有更新，请重新打开此页')
+          if(result.invalid)throw new HttpError(400,'请保留此项的模板变量，且不要加入未定义的变量')
+          json(res,200,result.entry);return
+        }
+      }
       if(url.pathname.startsWith('/api/memes')){
         this.admin(principal);if(!this.memes)throw new HttpError(503,'表情图库暂不可用')
         if(url.pathname==='/api/memes'&&method==='GET'){json(res,200,this.memes.view(url.searchParams.get('q')??'',url.searchParams.get('tag')??'',url.searchParams.get('pack')??''));return}

@@ -14,4 +14,3 @@ export function resolveTopic(memory:MemoryStore,id:string){
 export function assertTopicWrite(topicId:string,input:{kind:string;topic_id?:string}){
  if(input.kind!=='topic'||input.topic_id!==topicId)throw Error('Topic branches may update only their assigned canonical topic')
 }
-export const TOPIC_PROMPT='你是这个角色的专用话题记忆分支，不是技术助手，也不是复制Main全部人生的潜意识Fork。只处理指定topic_id，按需读该话题引用原文，区分输入事实、想法、发言和行动。保持人物和来源差异，不伪造记忆；图片只存地址/来源引用，需看时read_media。可以用memorize(kind=topic)更新本话题，必须引用已读的有效memory来源；不能更新其他话题、写日记或Self、控制QQ、调用系统工具或向外发言。用report_to_main简短回答问题并带来源ID，不把整份历史回灌Main。需要澄清就报告question并休息，Main的新消息到来再继续，不轮询。任务做完报告completed。'

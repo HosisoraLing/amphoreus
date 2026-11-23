@@ -561,6 +561,8 @@ h1,h2,h3,strong,b {font-weight:600}
 .view:not(.chat-shell) input::placeholder,.view:not(.chat-shell) textarea::placeholder {color:#969ca5}
 .view:not(.chat-shell) :is(input,select,textarea):focus-visible {outline:2px solid #9db2c0;outline-offset:2px;border-color:#8ca3b3}
 .view:not(.chat-shell) textarea {min-height:96px;resize:vertical}
+.prompt-form {display:grid;gap:10px}
+.prompt-form .row {justify-content:flex-start;flex-wrap:wrap;gap:10px}
 .view:not(.chat-shell) .check {display:flex;align-items:center;gap:8px;min-height:34px;font-size:13px;line-height:20px;cursor:pointer}
 .view:not(.chat-shell) .check input {flex:none;width:16px;height:16px;padding:0;accent-color:#496577}
 .view:not(.chat-shell) button {display:inline-flex;align-items:center;justify-content:center;gap:7px;max-width:100%;min-height:36px;padding:7px 13px;border:1px solid transparent;border-radius:9px;background:#343d47;color:#fff;font:500 13px/20px var(--font-sans);white-space:normal;vertical-align:middle;box-shadow:none}

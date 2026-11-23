@@ -31,6 +31,7 @@ import { ModelSettings } from './models.ts'
 import { MemeService } from './memes.ts'
 import { Telemetry } from './telemetry.ts'
 import { installSessionHeaders } from './opencode-session.ts'
+import { PromptSettings } from './prompts.ts'
 
 export async function startAmphoreus(ctx: Context, stateDir: string, configPath: string): Promise<() => Promise<void>> {
   const config = readConfiguration(configPath)
@@ -52,6 +53,7 @@ export async function startAmphoreus(ctx: Context, stateDir: string, configPath:
     host.db.exec('PRAGMA busy_timeout=5000')
     const store = new AmphoreusStore(host)
     const role = store.record<typeof config.role>('identity', config.role.agent_id) ?? config.role
+    const prompts = new PromptSettings(store, () => role)
     const memory = new MemoryStore(host, role.agent_id, MemorySettings.parse(store.record('memory-policy',role.agent_id)??config.memory))
     new Recollection(memory).repairTopics()
     const secrets=[...config.api.tokens.map(token=>token.token),config.qq?.token??'',config.media.asr?.apiKey??'',config.delivery.mail?.token??'']
@@ -64,7 +66,8 @@ export async function startAmphoreus(ctx: Context, stateDir: string, configPath:
     }
     const limits=AmphoreusConfig.shape.limits.parse({...config.limits,...store.record<object>('runtime-settings',role.agent_id)})
     const driver = new DshAgentDriver(ctx, () => role, config.workspace, config.models, limits.mainSteps, archive, limits.collaborationSteps, limits.reviewSteps)
-    driver.modelSettings = modelSettings = new ModelSettings(ctx, store, role.agent_id, config.models)
+    driver.prompts = prompts
+    driver.modelSettings = modelSettings = new ModelSettings(ctx, store, role.agent_id, config.models,prompts)
     driver.modelSettings.onProbe=(selected,usage,duration,ok,scope)=>telemetry.auxiliary(selected.provider,selected.model,usage,duration,ok,scope,'model-test')
     driver.onMetric=(kind,session,data)=>telemetry.metric(kind,session,data,archive.binding(session))
     memes=new MemeService(ctx,join(stateDir,'../../amphoreus/memes'),store,()=>driver.modelSettings!.configured('worker')??driver.modelSettings!.configured('main'),(...args)=>telemetry.auxiliary(...args,'meme'))
@@ -76,7 +79,7 @@ export async function startAmphoreus(ctx: Context, stateDir: string, configPath:
       return person?people!.store.db.prepare('SELECT ref FROM identities WHERE person_id=? ORDER BY ref').all(person.person_id).map(row=>String(row.ref)):[]
     }
     runtime = new AmphoreusRuntime(store, driver, role, limits,config.delivery)
-    topicOrganizer=new TopicOrganizer(memory,store,organizerClassifier(ctx,()=>driver.modelSettings!.configured('worker')??driver.modelSettings!.configured('main'),(...args)=>telemetry.auxiliary(...args)))
+    topicOrganizer=new TopicOrganizer(memory,store,organizerClassifier(ctx,()=>driver.modelSettings!.configured('worker')??driver.modelSettings!.configured('main'),(...args)=>telemetry.auxiliary(...args),prompts))
     driver.topicOrganizer=topicOrganizer
     for(const topic of memory.recent(100000,0,'topic'))if(topic.status==='active')new TopicThreads(memory).seed(String(topic.data.topic_id))
     runtime.permitChannel=target=>{
@@ -90,7 +93,7 @@ export async function startAmphoreus(ctx: Context, stateDir: string, configPath:
     }
     lifecycle = new TaskLifecycle(ctx, store, role.agent_id, config.workspace)
     runtime.onTaskIdle = task => lifecycle!.archiveTask(task)
-    dreaming = new Dreaming(memory, runtime); archive.dreaming = dreaming
+    dreaming = new Dreaming(memory, runtime, prompts); archive.dreaming = dreaming
     dreaming.onHealth=()=>telemetry.audit()
     if (config.qq) qq = new QQAdapter(runtime, config.qq,[config.workspace,join(stateDir,'../../attachments')],block=>{
       if(!block.attachment)return undefined
@@ -131,7 +134,7 @@ export async function startAmphoreus(ctx: Context, stateDir: string, configPath:
     runtime.prepareOutput=async(content,target)=>driver.media!.outgoing(await memes!.outgoing(content,target.platform),[config.workspace,join(stateDir,'../../attachments'),memes!.root])
     driver.manageSettings=(input,requestId)=>manageSettings(input,{runtime:runtime!,memory,presence:qq?.presence,qq:qq?.control,models:driver.modelSettings!,organizer:topicOrganizer!,memes:memes!,telemetry,steps:driver},requestId)
     api = new AmphoreusHttp(runtime, config.api, qq, (task, offset, limit) => readTaskActivity(ctx, task, offset, limit,
-      secrets), memory, dreaming,driver.media,nativeFooterReader(ctx),people,driver.modelSettings,topicOrganizer,telemetry,memes)
+      secrets), memory, dreaming,driver.media,nativeFooterReader(ctx),people,driver.modelSettings,topicOrganizer,telemetry,memes,prompts)
     topicOrganizer.canRun=()=>runtime!.controls.enabled
     topicOrganizer.canInclude=record=>{const event=record.source.event_id?store.event(record.source.event_id)?.event:undefined;return !event||runtime!.controls.allows(event)&&runtime!.permitInput(event)}
     topicOrganizer.onChange=()=>runtime!.onChange()

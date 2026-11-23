@@ -1,12 +1,13 @@
 import type { AmphoreusRuntime } from './runtime.ts'
 import { MemoryStore, memoryId, type MemoryRecord } from './memory.ts'
 import type { MemoryAuthor } from './recollection.ts'
+import { promptText, type PromptSettings } from './prompts.ts'
 
 /** Incremental review runs in a continuation; only Main can adopt diaries or Self. */
 export class Dreaming {
   private timer?: ReturnType<typeof setInterval>
   onHealth:()=>void=()=>{}
-  constructor(readonly memory: MemoryStore, private readonly runtime: AmphoreusRuntime) {}
+  constructor(readonly memory: MemoryStore, private readonly runtime: AmphoreusRuntime, private readonly prompts?:PromptSettings) {}
   start(): void {
     const tick = () => { try{this.memory.expire();this.onHealth()}catch{
       this.runtime.store.setRecord('error','memory-health',{error:'记忆维护检查失败；原文保留，请检查索引及日志。'});this.runtime.onChange()
@@ -44,7 +45,9 @@ export class Dreaming {
   private async dispatch(job: MemoryRecord): Promise<void> {
     const eventId=String(job.data.event_id)
     if(!this.runtime.store.event(eventId))await this.emit(job)
-    this.runtime.startReview(eventId,`夜间回顾，job_id=${job.id}。今天是${this.memory.today()}（北京时间）。用memory_review_read分页读增量，跳过回顾自身的工具流水${job.data.backfill?'':'与历史导入件'}；按需memory_read查原文。可提出灵感、diary_draft和self_draft，均带job_id，日记日期用今天，较早经历标明发生日。只提候选，不确认正式日记或Self，不强制写日记，不把想法当行动。${job.data.protocol===2?'逐批提炼有长期价值的事实、偏好、约定、关系、项目进展、问题和创造性联想，用memorize(candidate/insight)带category/evidence_type/source_ids/job_id保存。只有原始来信才作explicit证据，成功行动需真实回执，内部想法标为inferred；缺少日期不猜有效期。每批用memory_review_commit提交batch_id、候选ID及处理说明；允许candidate_ids=[]，说明本批没有值得提炼内容。按next_position继续，必须提交至complete。中断后读取已提交位置，勿跳过未读记录。':''}完成后用report_to_main简报候选ID与要点，交Main审阅；无需逐页报进度，不对外发言。`)
+    const base=promptText('dream',{job_id:job.id,today:this.memory.today(),import_rule:job.data.backfill?'':'与历史导入件'},this.prompts)
+    const protocol=job.data.protocol===2?promptText('dream_consolidation',{},this.prompts):''
+    this.runtime.startReview(eventId,[base,protocol,promptText('dream_report',{},this.prompts)].filter(Boolean).join('\n'))
   }
   async backfill(from:number,to:number,requestId:string){
     if(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<=from||to>this.memory.position())throw Error('Invalid frozen backfill window')

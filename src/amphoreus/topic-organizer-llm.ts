@@ -2,8 +2,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { BlockAssembler,createSystemMessage,type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { RoleModel } from '../app/role-models.ts'
-import { ORGANIZER_PROMPT,type OrganizerClassify } from './topic-organizer.ts'
-export function organizerClassifier(ctx:Context,route:()=>RoleModel|null,settled?:(provider:string,model:string,usage:TokenUsage|undefined,duration:number,ok:boolean)=>void):OrganizerClassify {
+import type { OrganizerClassify } from './topic-organizer.ts'
+import { promptText, type PromptSettings } from './prompts.ts'
+export function organizerClassifier(ctx:Context,route:()=>RoleModel|null,settled?:(provider:string,model:string,usage:TokenUsage|undefined,duration:number,ok:boolean)=>void,prompts?:PromptSettings):OrganizerClassify {
  return async(input,signal)=>{
   signal.throwIfAborted()
   const selected=route();if(!selected)throw Error('Configure an organizer/main model before enabling topic organization')
@@ -11,7 +12,7 @@ export function organizerClassifier(ctx:Context,route:()=>RoleModel|null,settled
   const started=Date.now();let ok=false
   try{
   for await(const chunk of ctx.llm.stream({provider:selected.provider,model:selected.model,maxTokens:4096,signal,
-    messages:[createSystemMessage(ORGANIZER_PROMPT),{role:'user',content:[{type:'text',text:JSON.stringify(input)}]}]}))assembler.push(chunk)
+    messages:[createSystemMessage(promptText('organizer',{},prompts)),{role:'user',content:[{type:'text',text:JSON.stringify(input)}]}]}))assembler.push(chunk)
   signal.throwIfAborted()
   if(assembler.finish.kind==='error'||assembler.finish.kind==='aborted')throw Error('Topic organizer model request failed')
   if(assembler.finish.kind==='max-tokens')throw Error('Topic organizer response truncated')
