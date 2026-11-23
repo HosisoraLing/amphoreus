@@ -151,22 +151,33 @@ export class MediaInput {
     if (!ids) {
       const refs = ['qq-observation','qq-debounce'].includes(event.source_kind) && Array.isArray(event.metadata.source_event_ids)
         ? event.metadata.source_event_ids.filter((id):id is string => typeof id === 'string') : undefined
-      const unread = includeUnread && event.source_kind === 'napcat' && event.metadata.message_type === 'group'
+      const unread = includeUnread && ['napcat','qq-observation','qq-debounce'].includes(event.source_kind) && event.metadata.message_type === 'group'
         ? this.store.events({ agentId: event.agent_id, sourceKind: 'napcat', platform: event.platform,
           accountId: event.account_id, conversationId: event.conversation_id, limit: 200 }).reverse()
           .map(row => row.event).filter(past => past.received_at <= event.received_at && past.event_id !== event.event_id
-            && past.metadata.schedule === false && !this.store.record('main-inbox-seen', past.event_id)).slice(-19)
+            && past.metadata.schedule === false && past.metadata.qq_receive_enabled!==false && this.canAdmit(past)
+            && !this.store.record('main-inbox-seen', past.event_id))
         : []
-      ids = refs ?? [...unread.map(past => past.event_id), event.event_id]
+      const first = refs?.length ? this.store.event(refs[0]!)?.event : undefined
+      const priorImages = first ? unread.filter(past => past.received_at < first.received_at && !refs!.includes(past.event_id)
+        && past.content.some(block => block.type === 'image')).slice(-4) : []
+      ids = refs ? [...priorImages.map(past => past.event_id), ...refs] : [...unread.slice(-19).map(past => past.event_id), event.event_id]
       ids = ids.filter(id => !this.store.record('main-inbox-seen',id)&&this.store.event(id)?.event.metadata.qq_receive_enabled!==false)
       this.store.setRecord('main-inbox-plan', event.event_id, ids)
     }
     const content: ModelBlock[] = []
     if (ids.length > 1) content.push(text('同一群的未读消息（按顺序；看见不代表需要回复）：'))
-    for (const id of ids) {
+    const sources = ids.flatMap(id => {
       const source = id === event.event_id ? event : this.store.event(id)?.event
-      if (!source || source.agent_id!==event.agent_id || source.platform!==event.platform || source.account_id!==event.account_id || source.conversation_id!==event.conversation_id||!this.canAdmit(source)) continue
-      content.push(text(mainInput({ ...source, content: [] })), ...await this.prepare(source, signal))
+      return source && source.agent_id===event.agent_id && source.platform===event.platform && source.account_id===event.account_id && source.conversation_id===event.conversation_id && this.canAdmit(source) ? [source] : []
+    })
+    let images = this.imageSlots()
+    let remaining = sources.reduce((sum, source) => sum + source.content.filter(block => block.type === 'image').length, 0)
+    for (const source of sources) {
+      remaining -= source.content.filter(block => block.type === 'image').length
+      const rendered = await this.prepare(source, signal, Math.max(0, images - remaining))
+      images -= rendered.filter(block => block.type === 'image').length
+      content.push(text(mainInput({ ...source, content: [] })), ...rendered)
     }
     return content.length ? content : [text('这批群聊已在主对话中看过，无需重复回复。')]
   }
@@ -178,14 +189,16 @@ export class MediaInput {
       }
     })
   }
-  async prepare(event: GatewayEvent, signal: AbortSignal): Promise<ModelBlock[]> {
+  private imageSlots(){return Math.min(16, this.attachments.imageLimits.maxImagesPerMessage)}
+  async prepare(event: GatewayEvent, signal: AbortSignal, slots = this.imageSlots()): Promise<ModelBlock[]> {
     if(!this.canAdmit(event))return [text('[该来源用户已被屏蔽。]')]
     const nested=event.content.some(block=>['quote','forward'].includes(block.type))
     const cached = this.store.record<{ content: ModelBlock[]; version?:number }>('media-input', event.event_id)
-    if (!nested&&cached?.version===2) return cached.content
-    const content = await this.render(event.content, event, signal)
-    if (event.content.some(block => ['image','audio','video','quote','forward'].includes(block.type))) {
-      this.store.setRecord('media-input', event.event_id, { content,version:2 })
+    if (!nested&&cached?.version===3&&cached.content.filter(block=>block.type==='image').length<=slots) return cached.content
+    const budget = { images: slots, media: 0, incomplete: false }
+    const content = await this.render(event.content, event, signal, 0, budget)
+    if (!budget.incomplete && event.content.some(block => ['image','audio','video','quote','forward'].includes(block.type))) {
+      this.store.setRecord('media-input', event.event_id, { content,version:3 })
       this.memory.put({ id: memoryId('media', event.event_id), kind: 'attachment', title: '附件内容与读取结果',
         text: content.filter(item => item.type === 'text').map(item => item.text).join('\n'), created_at: event.timestamp,
         source: { event_id: event.event_id, platform: event.platform, actor_id: event.actor_id, account_id: event.account_id, conversation_id: event.conversation_id },
@@ -194,8 +207,9 @@ export class MediaInput {
     return content
   }
   private async render(blocks: ContentBlock[], event: GatewayEvent, signal: AbortSignal, depth = 0,
-    budget = { images: Math.min(16, this.attachments.imageLimits.maxImagesPerMessage), media: 0 }): Promise<ModelBlock[]> {
+    budget = { images: this.imageSlots(), media: 0, incomplete: false }): Promise<ModelBlock[]> {
     const content: ModelBlock[] = []
+    let remainingImages = blocks.filter(block=>block.type==='image').length
     for (const block of blocks) {
       signal.throwIfAborted()
       const media = ['image','audio','video','file'].includes(block.type), mediaIndex = budget.media
@@ -203,7 +217,11 @@ export class MediaInput {
       try {
         if (block.type === 'text') content.push(text(String(block.text ?? '')))
         else if (['image','audio'].includes(block.type)) {
-          const admitted = await this.admit(block, event, signal, budget.images)
+          if (block.type==='image') remainingImages--
+          if (block.type==='image' && budget.images<1) {budget.incomplete=true;content.push(text(`[图片未载入：本轮视觉额度已满${this.mediaName(block)}；可用 read_media。]`));continue}
+          const slots=block.type==='image'?Math.max(1,budget.images-remainingImages):budget.images
+          const admitted = await this.admit(block, event, signal, slots)
+          if(block.type==='image'&&slots<5&&admitted.some(item=>item.type==='text'))budget.incomplete=true
           budget.images -= admitted.filter(item => item.type === 'image').length
           content.push(...admitted)
         }
@@ -211,7 +229,7 @@ export class MediaInput {
           content.push(text(`[视频${mediaIndex + 1}]`))
           if (budget.images > 0) {
             content.push(...await this.cover(block, signal)); budget.images--
-          }
+          } else budget.incomplete=true
         }
         else if (block.type === 'file') content.push(text(`[文件：${block.name ?? '未命名文件'}]`))
         else if (block.type === 'quote' && depth < 2) {
@@ -259,12 +277,15 @@ export class MediaInput {
         else content.push(text(`[${block.type}]`))
       } catch (error) {
         signal.throwIfAborted()
+        budget.incomplete=true
+        if(block.type==='image'){content.push(text(`[图片暂未取到${this.mediaName(block)}；可用 read_media 重试。]`));continue}
         const reason = error instanceof Error && /^[\u4e00-\u9fff\dA-Za-z，。：；（）/ .-]{1,80}$/.test(error.message) ? error.message : '下载或解析未完成'
         content.push(text(`[${block.type}读取失败：${reason}。不能声称已看见或听见。]`))
       }
     }
     return content
   }
+  private mediaName(block:ContentBlock){return typeof block.name==='string'&&block.name.length<=100&&!/[\r\n:/\\]/.test(block.name)?`，文件名 ${block.name}`:''}
   private forwardPreview(block: ContentBlock): string {
     const preview = Array.isArray(block.preview) ? block.preview.map(line => typeof line === 'string' ? line : String((line as Record<string, unknown>)?.text ?? '')).slice(0,4) : []
     return [String(block.title || '群聊的聊天记录'), ...preview, String(block.summary || (block.count ? `查看${block.count}条转发消息` : '查看转发消息')),
@@ -362,7 +383,7 @@ export class MediaInput {
     const messages = Array.isArray(result.messages) ? result.messages : []
     const content: ModelBlock[] = [text(`展开第${offset + 1}至${Math.min(messages.length, offset + limit)}条；共${messages.length}条。`)]
     const preceding = (messages.slice(0,offset) as Record<string, unknown>[]).flatMap(message => Array.isArray(message.content ?? message.message) ? qqBlocks((message.content ?? message.message) as never).filter(block => ['image','audio','video','file'].includes(block.type)) : [])
-    const budget = { images: Math.min(16, this.attachments.imageLimits.maxImagesPerMessage), media: preceding.length }
+    const budget = { images: this.imageSlots(), media: preceding.length, incomplete:false }
     for (const message of messages.slice(offset, offset + limit) as Record<string, unknown>[]) {
       const sender = message.sender as Record<string, unknown> | undefined
       if(this.blockedUser(event.account_id,String(sender?.user_id??message.user_id??'')))continue
@@ -394,15 +415,26 @@ export class MediaInput {
       if(!path||!info?.isFile()||info.size>LIMIT)throw new Error('原始附件不存在或超过100MB')
       const bytes=await readFile(path);return{bytes,mediaType:imageType(bytes)}
     }
-    if (safeMedia(block.url) && !(block.type === 'audio' && block.platform === 'qq' && this.rpc)) return download(String(block.url), signal)
+    const url = safeMedia(block.url)
+    if (url && !(block.type === 'audio' && block.platform === 'qq' && this.rpc)) {
+      try {
+        const result = await download(url, signal)
+        if(block.type==='image')imageType(result.bytes)
+        return result
+      } catch(error) {
+        signal.throwIfAborted()
+        if(block.type!=='image'||block.platform!=='qq'||!this.rpc)throw error
+      }
+    }
     const original = block.original as Record<string, unknown> | undefined
-    const file = String(original?.file_id ?? original?.file ?? block.name ?? '')
+    const file = String((block.type==='image'?original?.file??original?.file_id:original?.file_id??original?.file) ?? block.name ?? '')
     if (!this.rpc || !file) throw new Error('附件缺少可下载地址')
     const result = await this.rpc(block.type === 'audio' ? 'get_record' : block.type === 'image' ? 'get_image' : 'get_file',
       block.type === 'audio' ? { file, out_format: 'mp3' } : block.type === 'image' ? { file } : { file_id: file })
-    if (block.type === 'audio' && typeof result.base64 === 'string') {
+    if (['audio','image'].includes(block.type) && typeof result.base64 === 'string') {
       if (result.base64.length > LIMIT * 1.4) throw new Error('附件超过100MB')
-      return { bytes: Buffer.from(result.base64, 'base64'), mediaType: 'audio/mpeg' }
+      const bytes=Buffer.from(result.base64,'base64')
+      return { bytes, mediaType:block.type==='image'?imageType(bytes):'audio/mpeg' }
     }
     if (typeof result.url === 'string') return download(result.url, signal)
     throw new Error('平台未返回附件下载地址')

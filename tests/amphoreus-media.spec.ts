@@ -29,6 +29,34 @@ function open(settings = MediaSettings.parse({}), rpc = vi.fn(async (_action: st
 }
 const png = Buffer.from('89504e470d0a1a0a00000000','hex'), signal = () => new AbortController().signal
 
+it('refreshes expired QQ image URLs with get_image and retries an earlier failed admission',async()=>{
+  const rpc=vi.fn<(_action:string,_params:Record<string,unknown>)=>Promise<Record<string,unknown>>>().mockRejectedValue(Error('offline'))
+  const f=open(undefined,rpc),fetch=vi.spyOn(globalThis,'fetch').mockResolvedValue(new Response('',{status:403}))
+  const event=f.event([{type:'text',text:'前'},{type:'image',platform:'qq',url:'https://media.test/expired',name:'picture.png',original:{file:'picture.png'}},{type:'text',text:'后'}])
+  expect((await f.media.prepare(event,signal())).some(b=>b.type==='image')).toBe(false)
+  expect(f.store.record('media-input',event.event_id)).toBeUndefined()
+  fetch.mockImplementation(async url=>String(url).endsWith('/fresh')?new Response(png):new Response('',{status:403}))
+  rpc.mockResolvedValue({url:'https://media.test/fresh'})
+  expect((await f.media.prepare(event,signal())).map(b=>b.type)).toEqual(['text','image','text'])
+  expect(rpc).toHaveBeenLastCalledWith('get_image',{file:'picture.png'})
+})
+
+it('carries recent quiet group images into a hybrid batch and reserves visual slots for newer images',async()=>{
+  const f=open();f.attachments.imageLimits.maxImagesPerMessage=2
+  vi.spyOn(globalThis,'fetch').mockImplementation(async()=>new Response(png))
+  const group=(id:string,second:number,content:ContentBlock[])=>({...f.event(content),event_id:id,idempotency_key:id,
+    source_kind:'napcat',platform:'qq',account_id:'123',conversation_id:'group:456',
+    metadata:{message_type:'group',schedule:false},received_at:new Date(second*1000).toISOString()})
+  const pic=(name:string):ContentBlock=>({type:'image',url:`https://media.test/${name}`,name})
+  const old=group('old',1,[pic('old.png')]),recent=group('recent',2,[{type:'text',text:'最近'},pic('recent.png')]),current=group('current',3,[pic('current.png'),{type:'text',text:'新消息'}])
+  const wake={...group('wake',4,[]),source_kind:'qq-observation',metadata:{...current.metadata,source_event_ids:[current.event_id]}}
+  for(const event of [old,recent,current,wake])f.store.insertEvent(event)
+  const blocks=await f.media.inbox(wake,signal())
+  expect(f.attachments.saveFile.mock.calls.map(([input])=>input.name)).toEqual(['recent.png','current.png'])
+  expect(blocks.filter(b=>b.type==='image')).toHaveLength(2)
+  expect(blocks.some(b=>b.type==='text'&&b.text.includes('old.png'))).toBe(true)
+})
+
 it('resolves QQ quotes outside the current page once for both UI and model, with scope and current blacklist checks',async()=>{
  const rpc=vi.fn(async()=>({message_type:'group',group_id:123,time:123,sender:{user_id:456,nickname:'小鱼'},message:[{type:'text',data:{text:'被引用的原文'}},{type:'record',data:{file:'voice'}}]})),f=open(undefined,rpc)
  const event={...f.event([{type:'quote',message_id:'42'}]),platform:'qq',source_kind:'napcat',account_id:'bot',conversation_id:'group:123',metadata:{message_type:'group'}}
